@@ -1,0 +1,72 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Orders API for the cloud-ops lab (Lambda + HTTP API + DynamoDB)
+
+Resources:
+  OrdersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: ops-lab-orders
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: orderId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: orderId
+          KeyType: HASH
+
+  OrdersFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+
+  OrdersFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: ops-lab-get-order
+      Runtime: python3.13
+      Handler: index.handler
+      Timeout: 5
+      Role: !GetAtt OrdersFunctionRole.Arn
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref OrdersTable
+      Code:
+        ZipFile: |
+          import json, os, boto3
+          table = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
+
+          def handler(event, context):
+              order_id = event["pathParameters"]["orderId"]
+              item = table.get_item(Key={"orderId": order_id}).get("Item")
+              if not item:
+                  return {"statusCode": 404, "body": json.dumps({"error": "order not found"})}
+              return {"statusCode": 200, "body": json.dumps(item)}
+
+  OrdersApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: ops-lab-orders-api
+      ProtocolType: HTTP
+      Target: !GetAtt OrdersFunction.Arn
+      RouteKey: GET /orders/{orderId}
+
+  ApiInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref OrdersFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${OrdersApi}/*
+
+Outputs:
+  ApiUrl:
+    Value: !Sub https://${OrdersApi}.execute-api.${AWS::Region}.amazonaws.com
+  TableName:
+    Value: !Ref OrdersTable
